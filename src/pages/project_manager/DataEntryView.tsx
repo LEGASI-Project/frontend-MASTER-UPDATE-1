@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { 
   fetchProjects,
   fetchDataEntries,
@@ -11,14 +11,24 @@ import {
 } from '../../api/project_manager/dataEntryService';
 import { showConfirmationAlert, showErrorAlert, showSuccessAlert } from '@/src/utils/alerts';
 import { CustomField, MediaFile, SubmittedData } from '@/src/types';
-import ViewModal from './ViewModal'; // Extract these to separate files
-import EditModal from './EditModal'; // Extract these to separate files
+import {
+  useReactTable,
+  getCoreRowModel,
+  getSortedRowModel,
+  getPaginationRowModel,
+  getFilteredRowModel,
+  ColumnDef,
+  flexRender,
+  SortingState,
+  PaginationState,
+  ColumnFiltersState,
+} from '@tanstack/react-table';
 
 interface Project {
   id: string;
+  name: string;
   project_name: string;
   project_manager_id?: string;
-  // Add other project properties as needed
 }
 
 interface DataEntry {
@@ -31,7 +41,7 @@ interface DataEntry {
   video_url: string;
   document_url: string;
   metadata: CustomField[];
-  project?: Project; // Make it optional if not always present
+  project?: Project;
   createdAt?: string;
   updatedAt?: string;
 }
@@ -57,6 +67,22 @@ const DataEntryView: React.FC<{ addSubmission: (submission: SubmittedData) => vo
   const fileInputRef = useRef<HTMLInputElement>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
   const videoInputRef = useRef<HTMLInputElement>(null);
+
+  // File size limits in bytes (5MB for images, 50MB for videos, 10MB for documents)
+  const FILE_SIZE_LIMITS = {
+    image: 5 * 1024 * 1024, // 5MB
+    video: 5 * 1024 * 1024, // 5MB
+    file: 5 * 1024 * 1024, // 5MB
+  };
+
+  // Table states
+  const [sorting, setSorting] = useState<SortingState>([]);
+  const [columnFilters, setColumnFilters] = useState<ColumnFiltersState>([]);
+  const [globalFilter, setGlobalFilter] = useState('');
+  const [pagination, setPagination] = useState<PaginationState>({
+    pageIndex: 0,
+    pageSize: 10,
+  });
 
   // Fetch projects
   useEffect(() => {
@@ -97,6 +123,108 @@ const DataEntryView: React.FC<{ addSubmission: (submission: SubmittedData) => vo
     loadEntries();
   }, []);
 
+  // Define columns for the data table
+  const columns = useMemo<ColumnDef<DataEntry>[]>(
+    () => [
+      {
+        id: 'serialNumber',
+        header: 'S/N',
+        size: 60,
+        cell: ({ row }) => (
+          <div className="text-center">{row.index + 1}</div>
+        ),
+      },
+      {
+        accessorKey: 'project.project_name',
+        header: 'Project',
+        cell: info => info.getValue() || 'N/A',
+      },
+      {
+        accessorKey: 'location',
+        header: 'Location',
+        cell: info => info.getValue(),
+      },
+      {
+        accessorKey: 'date',
+        header: 'Date',
+        cell: info => formatDate(info.getValue() as string),
+      },
+      {
+        id: 'description',
+        header: 'Description',
+        cell: ({ row }) => (
+          <div className="max-w-xs truncate" title={row.original.description}>
+            {row.original.description}
+          </div>
+        ),
+      },
+      {
+        id: 'actions',
+        header: 'Actions',
+        cell: ({ row }) => {
+          const entry = row.original;
+          return (
+            <div className="relative">
+              <button 
+                onClick={() => toggleDropdown(entry.id)}
+                className="text-purple-600 hover:text-purple-900 text-sm font-medium"
+              >
+                Manage <i className={`fas fa-chevron-${dropdownOpen === entry.id ? 'up' : 'down'} ml-1`}></i>
+              </button>
+              
+              {dropdownOpen === entry.id && (
+                <div className="absolute right-0 mt-2 w-40 bg-white rounded-md shadow-lg z-10 border border-gray-200">
+                  <div className="py-1">
+                    <button
+                      onClick={() => handleView(entry)}
+                      className="block w-full text-left px-4 py-2 text-sm text-gray-700 hover:bg-gray-100"
+                    >
+                      <i className="fas fa-eye mr-2"></i> View
+                    </button>
+                    <button
+                      onClick={() => handleEdit(entry)}
+                      className="block w-full text-left px-4 py-2 text-sm text-gray-700 hover:bg-gray-100"
+                    >
+                      <i className="fas fa-edit mr-2"></i> Edit
+                    </button>
+                    <button
+                      onClick={() => handleDelete(entry.id)}
+                      className="block w-full text-left px-4 py-2 text-sm text-red-600 hover:bg-gray-100"
+                    >
+                      <i className="fas fa-trash mr-2"></i> Delete
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          );
+        },
+      },
+    ],
+    [dropdownOpen]
+  );
+
+  // Create the table instance
+  const table = useReactTable({
+    data: dataEntries,
+    columns,
+    state: {
+      sorting,
+      pagination,
+      columnFilters,
+      globalFilter,
+    },
+    onSortingChange: setSorting,
+    onPaginationChange: setPagination,
+    onColumnFiltersChange: setColumnFilters,
+    onGlobalFilterChange: setGlobalFilter,
+    getCoreRowModel: getCoreRowModel(),
+    getSortedRowModel: getSortedRowModel(),
+    getPaginationRowModel: getPaginationRowModel(),
+    getFilteredRowModel: getFilteredRowModel(),
+    pageCount: Math.ceil(dataEntries.length / pagination.pageSize),
+  });
+
   // Retry functions
   const retryFetchProjects = async () => {
     setProjectsError(null);
@@ -127,10 +255,26 @@ const DataEntryView: React.FC<{ addSubmission: (submission: SubmittedData) => vo
     }
   };
 
-  // File handling
+  // File handling with size validation
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>, type: 'image' | 'video' | 'file') => {
     if (e.target.files && e.target.files.length > 0) {
       const files = Array.from(e.target.files) as File[];
+      
+      // Check file sizes
+      const oversizedFiles = files.filter(file => file.size > FILE_SIZE_LIMITS[type]);
+      if (oversizedFiles.length > 0) {
+        const fileTypeName = type.charAt(0).toUpperCase() + type.slice(1);
+        const maxSizeMB = FILE_SIZE_LIMITS[type] / (1024 * 1024);
+        
+        await showErrorAlert(
+          'File Too Large', 
+          `${fileTypeName} files cannot exceed ${maxSizeMB}MB. Please choose smaller files.`
+        );
+        
+        // Clear the file input
+        e.target.value = '';
+        return;
+      }
       
       const newFiles = files.map(file => ({
         file,
@@ -183,6 +327,13 @@ const DataEntryView: React.FC<{ addSubmission: (submission: SubmittedData) => vo
         }
       }
     }
+  };
+
+  // Format file size for display
+  const formatFileSize = (bytes: number): string => {
+    if (bytes < 1024) return bytes + ' bytes';
+    else if (bytes < 1048576) return (bytes / 1024).toFixed(1) + ' KB';
+    else return (bytes / 1048576).toFixed(1) + ' MB';
   };
 
   // Form submission
@@ -300,50 +451,38 @@ const DataEntryView: React.FC<{ addSubmission: (submission: SubmittedData) => vo
     }
   };
 
-  // const handleUpdate = async (updatedEntry: DataEntry) => {
-  //   try {
-  //     const result = await updateDataEntry(updatedEntry.id, updatedEntry);
-  //     setDataEntries(prev => prev.map(entry => entry.id === updatedEntry.id ? result : entry));
-  //     await showSuccessAlert('Updated!', 'The data entry has been updated.');
-  //     return result;
-  //   } catch (error) {
-  //     console.error('Update error:', error);
-  //     throw error;
-  //   }
-  // };
-
-  // Helper functions
   const handleUpdate = async (updatedEntry: DataEntry) => {
-  try {
-    const result = await updateDataEntry(updatedEntry.id, updatedEntry);
-    
-    if (!result?.id) {
-      throw new Error('Invalid response from server');
+    try {
+      const result = await updateDataEntry(updatedEntry.id, updatedEntry);
+      
+      if (!result?.id) {
+        throw new Error('Invalid response from server');
+      }
+
+      // Ensure the project property exists
+      const normalizedEntry: DataEntry = {
+        ...result,
+      };
+
+      setDataEntries(prev => 
+        prev.map(entry => entry.id === updatedEntry.id ? normalizedEntry : entry)
+      );
+
+      await showSuccessAlert('Updated!', 'The data entry has been updated.');
+      setShowEditModal(false);
+      
+      return normalizedEntry;
+    } catch (error) {
+      console.error('Update error:', error);
+      await showErrorAlert(
+        'Update Failed', 
+        error instanceof Error ? error.message : 'Failed to update entry'
+      );
+      throw error;
     }
-
-    // Ensure the project property exists
-    const normalizedEntry: DataEntry = {
-      ...result,
-    };
-
-    setDataEntries(prev => 
-      prev.map(entry => entry.id === updatedEntry.id ? normalizedEntry : entry)
-    );
-
-    await showSuccessAlert('Updated!', 'The data entry has been updated.');
-    setShowEditModal(false);
-    
-    return normalizedEntry;
-  } catch (error) {
-    console.error('Update error:', error);
-    await showErrorAlert(
-      'Update Failed', 
-      error instanceof Error ? error.message : 'Failed to update entry'
-    );
-    throw error;
-  }
-};
+  };
   
+  // Helper functions
   const addField = () => setCustomFields([...customFields, { name: '', value: '' }]);
   
   const removeField = (index: number) => {
@@ -355,10 +494,6 @@ const DataEntryView: React.FC<{ addSubmission: (submission: SubmittedData) => vo
     newFields[index][field] = value;
     setCustomFields(newFields);
   };
-
-  // const removeFile = (index: number) => {
-  //   setMediaFiles(prev => prev.filter((_, i) => i !== index));
-  // };
 
   const removeFile = (index: number, type: 'image' | 'video' | 'file') => {
     setMediaFiles(prev => {
@@ -381,9 +516,229 @@ const DataEntryView: React.FC<{ addSubmission: (submission: SubmittedData) => vo
     return new Date(dateString).toLocaleDateString(undefined, options);
   };
 
+  // View Modal Component
+  const ViewModal = ({ entry, onClose }: { entry: DataEntry | null, onClose: () => void }) => {
+    if (!entry) return null;
+    
+    return (
+      <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50">
+        <div className="bg-white rounded-lg p-6 max-w-2xl w-full mx-4">
+          <div className="flex justify-between items-center mb-4">
+            <h3 className="text-xl font-bold">Data Entry Details</h3>
+            <button 
+              onClick={onClose}
+              className="text-gray-500 hover:text-gray-700 text-xl"
+            >
+              &times;
+            </button>
+          </div>
+          
+          <div className="space-y-4">
+            <div className="grid grid-cols-2 gap-4">
+              <div>
+                <p className="font-semibold">Project:</p>
+                <p>{entry.project?.project_name || 'N/A'}</p>
+              </div>
+              <div>
+                <p className="font-semibold">Date:</p>
+                <p>{formatDate(entry.date)}</p>
+              </div>
+              <div>
+                <p className="font-semibold">Location:</p>
+                <p>{entry.location}</p>
+              </div>
+            </div>
+            
+            <div>
+              <p className="font-semibold">Description:</p>
+              <p className="whitespace-pre-line">{entry.description}</p>
+            </div>
+            
+            {entry.metadata && entry.metadata.length > 0 && (
+              <div>
+                <p className="font-semibold mb-2">Custom Fields:</p>
+                <div className="grid grid-cols-2 gap-2">
+                  {entry.metadata.map((field, index) => (
+                    <div key={index} className="bg-gray-50 p-2 rounded">
+                      <p className="text-sm font-medium">{field.name}</p>
+                      <p className="text-sm">{field.value}</p>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+          
+          <div className="mt-6 text-right">
+            <button
+              onClick={onClose}
+              className="px-4 py-2 bg-purple-600 text-white rounded-lg hover:bg-purple-700"
+            >
+              Close
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  };
+
+  // Edit Modal Component
+  const EditModal = ({ 
+    entry, 
+    onClose, 
+    onUpdate,
+    projects 
+  }: { 
+    entry: DataEntry | null; 
+    onClose: () => void; 
+    onUpdate: (entry: DataEntry) => Promise<DataEntry>;
+    projects: Project[];
+  }) => {
+    const [formData, setFormData] = useState({
+      project_id: entry?.project_id || '',
+      date: entry?.date.split('T')[0] || new Date().toISOString().split('T')[0],
+      location: entry?.location || '',
+      description: entry?.description || '',
+    });
+    const [updating, setUpdating] = useState(false);
+
+    useEffect(() => {
+      if (entry) {
+        setFormData({
+          project_id: entry.project_id,
+          date: entry.date.split('T')[0],
+          location: entry.location,
+          description: entry.description,
+        });
+      }
+    }, [entry]);
+
+    const handleInputChange = (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) => {
+      const { name, value } = e.target;
+      setFormData(prev => ({
+        ...prev,
+        [name]: value,
+      }));
+    };
+
+    const handleSubmit = async (e: React.FormEvent) => {
+      e.preventDefault();
+      if (!entry) return;
+      
+      setUpdating(true);
+      try {
+        const updatedEntry: DataEntry = {
+          ...entry,
+          project_id: formData.project_id,
+          date: formData.date,
+          location: formData.location,
+          description: formData.description,
+        };
+        
+        await onUpdate(updatedEntry);
+      } catch (error) {
+        console.error('Error updating entry:', error);
+      } finally {
+        setUpdating(false);
+      }
+    };
+
+    if (!entry) return null;
+
+    return (
+      <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50">
+        <div className="bg-white rounded-lg p-6 max-w-2xl w-full mx-4">
+          <div className="flex justify-between items-center mb-4">
+            <h3 className="text-xl font-bold">Edit Data Entry</h3>
+            <button 
+              onClick={onClose}
+              className="text-gray-500 hover:text-gray-700 text-xl"
+            >
+              &times;
+            </button>
+          </div>
+          
+          <form onSubmit={handleSubmit} className="space-y-4">
+            <div className="grid grid-cols-2 gap-4">
+              <div>
+                <label className="block mb-1 font-medium">Project</label>
+                <select
+                  name="project_id"
+                  value={formData.project_id}
+                  onChange={handleInputChange}
+                  className="w-full p-2 border rounded"
+                  required
+                >
+                  <option value="">Select Project</option>
+                  {projects.map(project => (
+                    <option key={project.id} value={project.id}>
+                      {project.name || project.project_name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block mb-1 font-medium">Date</label>
+                <input
+                  type="date"
+                  name="date"
+                  value={formData.date}
+                  onChange={handleInputChange}
+                  className="w-full p-2 border rounded"
+                  required
+                />
+              </div>
+            </div>
+            
+            <div>
+              <label className="block mb-1 font-medium">Location</label>
+              <input
+                type="text"
+                name="location"
+                value={formData.location}
+                onChange={handleInputChange}
+                className="w-full p-2 border rounded"
+                required
+              />
+            </div>
+            
+            <div>
+              <label className="block mb-1 font-medium">Description</label>
+              <textarea
+                name="description"
+                value={formData.description}
+                onChange={handleInputChange}
+                rows={4}
+                className="w-full p-2 border rounded"
+                required
+              />
+            </div>
+            
+            <div className="flex justify-end space-x-3 pt-4">
+              <button
+                type="button"
+                onClick={onClose}
+                className="px-4 py-2 border border-gray-300 rounded hover:bg-gray-100"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={updating}
+                className="px-4 py-2 bg-purple-600 text-white rounded hover:bg-purple-700 disabled:opacity-50"
+              >
+                {updating ? 'Updating...' : 'Update Entry'}
+              </button>
+            </div>
+          </form>
+        </div>
+      </div>
+    );
+  };
+
   return (
     <div className="space-y-8">
-        <div className="bg-white p-8 rounded-xl shadow-md">
+      <div className="bg-white p-8 rounded-xl shadow-md">
         <h2 className="text-2xl font-bold text-[#1a0a2e] mb-6">Project Data Entry</h2>
         <form className="space-y-6" onSubmit={handleSubmit}>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
@@ -414,7 +769,7 @@ const DataEntryView: React.FC<{ addSubmission: (submission: SubmittedData) => vo
                     ) : (
                     projects.map(project => (
                         <option key={project.id} value={project.id}>
-                        {project.name}
+                        {project.name || project.project_name}
                         </option>
                     ))
                     )}
@@ -457,6 +812,9 @@ const DataEntryView: React.FC<{ addSubmission: (submission: SubmittedData) => vo
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
             <div>
                 <label className="block mb-2 font-semibold">Image Upload</label>
+                <div className="mb-1 text-sm text-gray-500">
+                  Max size: {FILE_SIZE_LIMITS.image / (1024 * 1024)}MB
+                </div>
                 <div 
                 onClick={() => {
                     if (imageInputRef.current) {
@@ -469,10 +827,10 @@ const DataEntryView: React.FC<{ addSubmission: (submission: SubmittedData) => vo
                 <i className="fas fa-image text-3xl text-gray-400"></i>
                 <p>Upload Image</p>
                 <input 
-                    type="file"  // Always use type="file"
+                    type="file"
                     ref={imageInputRef} 
                     onChange={(e) => handleFileChange(e, 'image')} 
-                    accept="image/*"  // Use accept to specify image files
+                    accept="image/*"
                     className="hidden"
                 />
                 </div>
@@ -489,11 +847,16 @@ const DataEntryView: React.FC<{ addSubmission: (submission: SubmittedData) => vo
                             onError={(e) => {
                                 // Fallback if image fails to load
                                 const target = e.target as HTMLImageElement;
-                                target.src = '/fallback-image.png';
+                                target.src = 'data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iNDAiIGhlaWdodD0iNDAiIHZpZXdCb3g9IjAgMCA0MCA0MCIgZmlsbD0ibm9uZSIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIj4KPHJlY3Qgd2lkdGg9IjQwIiBoZWlnaHQ9IjQwIiBmaWxsPSIjRjNGNEY2Ii8+CjxwYXRoIGQ9Ik0yMCAxM0wyMy41IDE3LjVMMjYgMTQuNUwyOS41IDE5SDExTDE1IDE0TDE3LjUgMTdMMjAgMTNaIiBmaWxsPSIjOUE5QTlBIi8+CjxjaXJjbGUgY3g9IjE1LjUiIGN5PSIxMy41IiByPSIxLjUiIGZpbGw9IiM5QTlBOUEiLz4KPC9zdmc+';
                             }}
                             />
                         )}
-                        <span className="text-sm truncate max-w-xs">{file.file.name}</span>
+                        <div className="flex flex-col">
+                            <span className="text-sm truncate max-w-xs">{file.file.name}</span>
+                            <span className="text-xs text-gray-500">
+                            {formatFileSize(file.file.size)}
+                            </span>
+                        </div>
                         </div>
                     <div className="flex items-center gap-2">
                         {file.uploading && (
@@ -519,6 +882,9 @@ const DataEntryView: React.FC<{ addSubmission: (submission: SubmittedData) => vo
             </div>
             <div>
                 <label className="block mb-2 font-semibold">Video Upload</label>
+                <div className="mb-1 text-sm text-gray-500">
+                  Max size: {FILE_SIZE_LIMITS.video / (1024 * 1024)}MB
+                </div>
                 <div 
                 onClick={() => {
                     if (videoInputRef.current) {
@@ -531,10 +897,10 @@ const DataEntryView: React.FC<{ addSubmission: (submission: SubmittedData) => vo
                 <i className="fas fa-video text-3xl text-gray-400"></i>
                 <p>Upload Video</p>
                     <input 
-                        type="file"  // Always use type="file"
+                        type="file"
                         ref={videoInputRef} 
                         onChange={(e) => handleFileChange(e, 'video')} 
-                        accept="video/*"  // Use accept to specify video files
+                        accept="video/*"
                         className="hidden"
                     />
                 </div>
@@ -543,7 +909,12 @@ const DataEntryView: React.FC<{ addSubmission: (submission: SubmittedData) => vo
                     <div key={i} className="flex items-center justify-between p-2 bg-gray-50 rounded">
                     <div className="flex items-center gap-2">
                         <i className="fas fa-video text-gray-400"></i>
-                        <span className="text-sm truncate max-w-xs">{file.file.name}</span>
+                        <div className="flex flex-col">
+                            <span className="text-sm truncate max-w-xs">{file.file.name}</span>
+                            <span className="text-xs text-gray-500">
+                            {formatFileSize(file.file.size)}
+                            </span>
+                        </div>
                     </div>
                     <div className="flex items-center gap-2">
                         {file.uploading && (
@@ -569,6 +940,9 @@ const DataEntryView: React.FC<{ addSubmission: (submission: SubmittedData) => vo
             </div>
             <div>
                 <label className="block mb-2 font-semibold">File Upload</label>
+                <div className="mb-1 text-sm text-gray-500">
+                  Max size: {FILE_SIZE_LIMITS.file / (1024 * 1024)}MB
+                </div>
                 <div 
                 onClick={() => {
                     if (fileInputRef.current) {
@@ -584,7 +958,7 @@ const DataEntryView: React.FC<{ addSubmission: (submission: SubmittedData) => vo
                     type="file" 
                     ref={fileInputRef} 
                     onChange={(e) => handleFileChange(e, 'file')} 
-                    accept="*/*"  // Accept any file type
+                    accept="*/*"
                     className="hidden"
                     />
                 </div>
@@ -593,7 +967,12 @@ const DataEntryView: React.FC<{ addSubmission: (submission: SubmittedData) => vo
                     <div key={i} className="flex items-center justify-between p-2 bg-gray-50 rounded">
                     <div className="flex items-center gap-2">
                         <i className="fas fa-file text-gray-400"></i>
-                        <span className="text-sm truncate max-w-xs">{file.file.name}</span>
+                        <div className="flex flex-col">
+                            <span className="text-sm truncate max-w-xs">{file.file.name}</span>
+                            <span className="text-xs text-gray-500">
+                            {formatFileSize(file.file.size)}
+                            </span>
+                        </div>
                     </div>
                     <div className="flex items-center gap-2">
                         {file.uploading && (
@@ -672,132 +1051,154 @@ const DataEntryView: React.FC<{ addSubmission: (submission: SubmittedData) => vo
             </button>
             </div>
         </form>
-        </div>
-         <div className="bg-white p-8 rounded-xl shadow-md">
+      </div>
+      
+      {/* Recent Data Entries Table with Data Table Features */}
+      <div className="bg-white p-8 rounded-xl shadow-md">
         <h2 className="text-2xl font-bold text-[#1a0a2e] mb-6">Recent Data Entries</h2>
-        <table className="w-full text-left">
-          <thead>
-            <tr className="bg-gray-100 text-gray-600">
-              <th className="p-3">Project</th>
-              {/* <th className="p-3">Manager</th> */}
-              <th className="p-3">Location</th>
-              <th className="p-3">Date</th>
-              <th className="p-3">Actions</th>
-            </tr>
-          </thead>
-          <tbody>
-            {loadingEntries ? (
-              <tr>
-                <td colSpan={5} className="p-4 text-center">
-                  <div className="flex justify-center items-center">
-                    <i className="fas fa-spinner fa-spin mr-2"></i>
-                    Loading entries...
-                  </div>
-                </td>
-              </tr>
-            ) : entriesError ? (
-              <tr>
-                <td colSpan={5} className="p-4 text-center text-red-500">
-                  <div className="flex flex-col items-center">
-                    <p>{entriesError}</p>
-                    <button 
-                      onClick={retryFetchEntries}
-                      className="mt-2 text-purple-600 hover:underline text-sm"
-                    >
-                      Retry
-                    </button>
-                  </div>
-                </td>
-              </tr>
-            ) : dataEntries.length === 0 ? (
-              <tr>
-                <td colSpan={5} className="p-4 text-center text-gray-500">
-                  No data entries found
-                </td>
-              </tr>
-            ) : (
-              dataEntries.map((entry) => (
-                <tr key={entry.id} className="border-b hover:bg-gray-50">
-                  <td className="p-3">
-                    <div className="font-medium">{entry.project?.project_name || 'N/A'}</div>
-                    <div className="text-xs text-gray-500 line-clamp-1">
-                      {entry.description}
-                    </div>
-                  </td>
-                  {/* <td className="p-3">
-                    {entry.project.project_manager ? (
-                      <>
-                        <div className="font-medium">{entry.project.project_manager.fullname}</div>
-                        <div className="text-xs text-gray-500">
-                          {entry.project.project_manager.username}
-                        </div>
-                      </>
-                    ) : (
-                      <span className="text-gray-400">N/A</span>
-                    )}
-                  </td> */}
-                  <td className="p-3">{entry.location}</td>
-                  <td className="p-3">{formatDate(entry.date)}</td>
-                  <td className="p-3 relative">
-                    <button 
-                      onClick={() => toggleDropdown(entry.id)}
-                      className="text-purple-600 hover:text-purple-900 text-sm font-medium"
-                    >
-                      Manage <i className={`fas fa-chevron-${dropdownOpen === entry.id ? 'up' : 'down'} ml-1`}></i>
-                    </button>
-                    
-                    {dropdownOpen === entry.id && (
-                      <div className="absolute right-0 mt-2 w-40 bg-white rounded-md shadow-lg z-10 border border-gray-200">
-                        <div className="py-1">
-                          <button
-                            onClick={() => handleView(entry)}
-                            className="block w-full text-left px-4 py-2 text-sm text-gray-700 hover:bg-gray-100"
-                          >
-                            <i className="fas fa-eye mr-2"></i> View
-                          </button>
-                          <button
-                            onClick={() => handleEdit(entry)}
-                            className="block w-full text-left px-4 py-2 text-sm text-gray-700 hover:bg-gray-100"
-                          >
-                            <i className="fas fa-edit mr-2"></i> Edit
-                          </button>
-                          <button
-                            onClick={() => handleDelete(entry.id)}
-                            className="block w-full text-left px-4 py-2 text-sm text-red-600 hover:bg-gray-100"
-                          >
-                            <i className="fas fa-trash mr-2"></i> Delete
-                          </button>
-                        </div>
-                      </div>
-                    )}
-                  </td>
-                </tr>
-              ))
-            )}
-          </tbody>
-        </table>
-      </div>
-      <div className="space-y-8">
-        {/* ... (keep all your existing JSX) */}
         
-        {/* View Modal */}
-        {showViewModal && (
-          <ViewModal 
-            entry={selectedEntry} 
-            onClose={() => setShowViewModal(false)} 
-          />
-        )}
+        {/* Search Input */}
+        <div className="mb-4">
+          <div className="relative max-w-md">
+            <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none">
+              <svg className="h-5 w-5 text-gray-400" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor">
+                <path fillRule="evenodd" d="M8 4a4 4 0 100 8 4 4 0 000-8zM2 8a6 6 0 1110.89 3.476l4.817 4.817a1 1 0 01-1.414 1.414l-4.816-4.816A6 6 0 012 8z" clipRule="evenodd" />
+              </svg>
+            </div>
+            <input
+              type="text"
+              placeholder="Search entries..."
+              value={globalFilter ?? ''}
+              onChange={e => setGlobalFilter(e.target.value)}
+              className="pl-10 pr-4 py-2 border border-gray-300 rounded-md focus:ring-purple-500 focus:border-purple-500 block w-full sm:text-sm"
+            />
+          </div>
+        </div>
         
-        {/* Edit Modal */}
-        {showEditModal && (
-          <EditModal 
-            entry={selectedEntry} 
-            onClose={() => setShowEditModal(false)} 
-            onUpdate={handleUpdate}
-            projects={projects}
-          />
+        {loadingEntries ? (
+          <div className="p-4 text-center">
+            <div className="flex justify-center items-center">
+              <i className="fas fa-spinner fa-spin mr-2"></i>
+              Loading entries...
+            </div>
+          </div>
+        ) : entriesError ? (
+          <div className="p-4 text-center text-red-500">
+            <div className="flex flex-col items-center">
+              <p>{entriesError}</p>
+              <button 
+                onClick={retryFetchEntries}
+                className="mt-2 text-purple-600 hover:underline text-sm"
+              >
+                Retry
+              </button>
+            </div>
+          </div>
+        ) : dataEntries.length === 0 ? (
+          <div className="p-4 text-center text-gray-500">
+            No data entries found
+          </div>
+        ) : (
+          <>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left">
+                <thead>
+                  {table.getHeaderGroups().map(headerGroup => (
+                    <tr key={headerGroup.id} className="bg-gray-100 text-gray-600">
+                      {headerGroup.headers.map(header => (
+                        <th 
+                          key={header.id} 
+                          className="p-3 cursor-pointer select-none"
+                          onClick={header.column.getToggleSortingHandler()}
+                        >
+                          <div className="flex items-center">
+                            {flexRender(header.column.columnDef.header, header.getContext())}
+                            {{
+                              asc: ' 🔼',
+                              desc: ' 🔽',
+                            }[header.column.getIsSorted() as string] ?? null}
+                          </div>
+                        </th>
+                      ))}
+                    </tr>
+                  ))}
+                </thead>
+                <tbody>
+                  {table.getRowModel().rows.map(row => (
+                    <tr key={row.id} className="border-b hover:bg-gray-50">
+                      {row.getVisibleCells().map(cell => (
+                        <td key={cell.id} className="p-3">
+                          {flexRender(cell.column.columnDef.cell, cell.getContext())}
+                        </td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            
+            {/* Pagination Controls */}
+            <div className="flex items-center justify-between mt-4">
+              <div className="flex items-center gap-2">
+                <span className="flex items-center gap-1 text-sm text-gray-700">
+                  <div>Page</div>
+                  <strong>
+                    {table.getState().pagination.pageIndex + 1} of{' '}
+                    {table.getPageCount()}
+                  </strong>
+                </span>
+                <select
+                  className="border rounded p-1 text-sm"
+                  value={table.getState().pagination.pageSize}
+                  onChange={e => {
+                    table.setPageSize(Number(e.target.value));
+                  }}
+                >
+                  {[5, 10, 20, 30, 40, 50].map(pageSize => (
+                    <option key={pageSize} value={pageSize}>
+                      Show {pageSize}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  className="px-3 py-1 text-sm border rounded disabled:opacity-50"
+                  onClick={() => table.previousPage()}
+                  disabled={!table.getCanPreviousPage()}
+                >
+                  Previous
+                </button>
+                <button
+                  className="px-3 py-1 text-sm border rounded disabled:opacity-50"
+                  onClick={() => table.nextPage()}
+                  disabled={!table.getCanNextPage()}
+                >
+                  Next
+                </button>
+              </div>
+            </div>
+          </>
         )}
       </div>
+      
+      {/* View Modal */}
+      {showViewModal && (
+        <ViewModal 
+          entry={selectedEntry} 
+          onClose={() => setShowViewModal(false)} 
+        />
+      )}
+      
+      {/* Edit Modal */}
+      {showEditModal && (
+        <EditModal 
+          entry={selectedEntry} 
+          onClose={() => setShowEditModal(false)} 
+          onUpdate={handleUpdate}
+          projects={projects}
+        />
+      )}
     </div>
   );
 };

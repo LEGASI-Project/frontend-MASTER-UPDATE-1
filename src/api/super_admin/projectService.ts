@@ -11,7 +11,8 @@ export interface CreateProjectData {
   start_date: string;
   end_date: string;
   description?: string;
-  target_entry: number
+  target_entry: number;
+  task: string;
 }
 
 export const fetchProjects = async (): Promise<Project[]> => {
